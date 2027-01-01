@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>TRK Bot Draft</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#12141c;color:#e6e6e6;font-family:sans-serif;padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+#top{position:sticky;top:0;background:#1b1e2b;padding:8px 10px;z-index:5;display:flex;justify-content:space-between;align-items:center;font-size:14px}
+#pack{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:8px}
+@media(min-width:700px){#pack{grid-template-columns:repeat(5,1fr)}}
+.card{border:3px solid transparent;border-radius:10px;position:relative;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.card img{width:100%;border-radius:8px;display:block;pointer-events:none}
+.card.sel{border-color:#ffd24d;box-shadow:0 0 8px #ffd24d}
+.card .r{position:absolute;bottom:4px;left:4px;background:#000c;padding:1px 5px;border-radius:4px;font-size:12px}
+.card.txt{background:#333;padding:8px 5px;font-size:11px;min-height:150px}
+#bar{position:fixed;bottom:0;left:0;right:0;background:#1b1e2b;padding:8px 10px calc(8px + env(safe-area-inset-bottom));display:flex;gap:8px;z-index:6;border-top:1px solid #333}
+#bar button{flex:1;padding:14px 4px;font-size:16px;border:0;border-radius:8px;background:#3a4060;color:#fff}
+#bar #ok{flex:2;background:#d9a400;color:#000;font-weight:bold}
+#bar #ok:disabled{background:#444;color:#888}
+#drawer{position:fixed;inset:0;background:#12141cf2;z-index:10;overflow:auto;padding:12px;display:none}
+#drawer.open{display:block}
+#drawer button{padding:10px 14px;font-size:14px;margin:4px 4px 8px 0;border:0;border-radius:6px;background:#3a4060;color:#fff}
+.pc{font-size:14px;padding:4px 2px;border-bottom:1px solid #222}
+h3{margin:12px 0 2px}
+.W{color:#f8f3c8}.U{color:#6ab0ff}.B{color:#b59cc9}.R{color:#ff7a6a}.G{color:#6fd07a}.M{color:#ffd24d}.C{color:#bbb}
+#zoom{position:fixed;inset:0;background:#000d;z-index:20;display:none;align-items:center;justify-content:center}
+#zoom img{max-width:92vw;max-height:88vh;border-radius:14px}
+#out{white-space:pre-wrap;font-size:12px;background:#0b0c12;padding:8px;border-radius:6px}
+label{font-size:13px;margin-right:10px}
+</style></head><body>
+<div id="top"><span id="msg">読み込み中…</span><span id="cnt"></span></div>
+<div id="pack"></div>
+<div id="bar">
+ <button onclick="openDrawer()">プール</button>
+ <button id="ok" onclick="confirmPick()" disabled>ピック確定</button>
+</div>
+<div id="drawer">
+ <button onclick="closeDrawer()">✕ 閉じる</button>
+ <button onclick="if(confirm('新しいドラフトを始めますか？'))start()">新規ドラフト</button>
+ <button onclick="copyDeck()">MTGA形式でコピー</button><br>
+ <label><input type="checkbox" id="showr"> Bot評価値</label>
+ <label><input type="checkbox" id="imgs" checked> 画像</label>
+ <div id="pool"></div>
+ <pre id="out"></pre>
+</div>
+<div id="zoom" onclick="this.style.display='none'"><img id="zimg"></div>
+<script>
+const N=8,PACKSZ=14,ROUNDS=3;
+let cards=[],st=null,sel=null;
+async function getJson(url){
+ const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),15000);
+ try{const r=await fetch(url,{signal:ctl.signal,headers:{'Accept':'application/json'}});
+  const j=await r.json();if(j.object==='error')throw new Error(j.details||'API error');return j}
+ finally{clearTimeout(t)}
+}
+async function load(){
+ const msg=document.getElementById('msg');
+ try{const c=localStorage.getItem('trk_cards');if(c){const a=JSON.parse(c);if(a.length>100){cards=a;return}}}catch(e){}
+ let url='https://api.scryfall.com/cards/search?q='+encodeURIComponent('set:trk')+'&unique=cards';
+ let all=[];
+ while(url){
+  msg.textContent='取得中… '+all.length+'枚';
+  const j=await getJson(url);
+  all=all.concat(j.data||[]);url=j.has_more?j.next_page:null;
+  await new Promise(s=>setTimeout(s,120));
+ }
+ all=all.filter(c=>c.booster&&!/Basic/.test(c.type_line||''));
+ cards=all.map(c=>{const f=c.card_faces&&!c.image_uris?c.card_faces[0]:c;
+  return{id:c.id,name:c.name,r:c.rarity,cmc:c.cmc,tl:c.type_line,
+  col:c.colors||(c.card_faces?c.card_faces[0].colors:[])||[],mc:c.mana_cost||(f.mana_cost||''),
+  ot:(c.oracle_text||(c.card_faces?c.card_faces.map(x=>x.oracle_text).join(' '):'')),
+  img:(c.image_uris||f.image_uris||{}).normal,num:c.collector_number}});
+ if(cards.length<100)throw new Error('カードが '+cards.length+' 枚しか取得できませんでした');
+ try{localStorage.setItem('trk_cards',JSON.stringify(cards))}catch(e){}
+}
+function base(c){
+ let s={common:2.0,uncommon:2.6,rare:3.3,mythic:3.6}[c.r]||2;
+ if(/destroy target|exile target|deals? \d+ damage to (any|target)|return target .* to its owner/i.test(c.ot))s+=0.5;
+ if(/creature/i.test(c.tl))s+=0.15;
+ if(c.cmc>=7)s-=0.4;
+ if(/Land/.test(c.tl))s-=0.6;
+ if(c.col.length>=3)s-=0.5;
+ return s;
+}
+const rnd=a=>a[Math.floor(Math.random()*a.length)];
+function makePack(){
+ const by=r=>cards.filter(c=>c.r===r&&!/Basic/.test(c.tl));
+ const C=by('common'),U=by('uncommon'),R=by('rare'),M=by('mythic');
+ const p=[];
+ p.push(Math.random()<1/8&&M.length?rnd(M):rnd(R));
+ while(p.length<4){const x=rnd(U);if(!p.includes(x))p.push(x)}
+ while(p.length<PACKSZ){const x=rnd(C);if(!p.includes(x))p.push(x)}
+ return p.map(c=>({...c}));
+}
+const newBot=()=>({pool:[],noise:{}});
+function botScore(b,c){
+ let s=base(c)+(b.noise[c.id]??(b.noise[c.id]=(Math.random()-0.5)*0.6));
+ const n=b.pool.length;
+ if(n>=4){
+  const cnt={W:0,U:0,B:0,R:0,G:0};
+  b.pool.forEach(x=>x.col.forEach(k=>cnt[k]+=base(x)));
+  const top=Object.keys(cnt).sort((a,z)=>cnt[z]-cnt[a]).slice(0,2);
+  const w=Math.min(1,(n-3)/8);
+  if(c.col.length){s+=c.col.every(k=>top.includes(k))?0.9*w:-1.2*w}
+ }
+ return s;
+}
+function start(){
+ if(!cards.length){document.getElementById('msg').textContent='カードデータなし';return}
+ st={round:0,pick:0,packs:null,bots:[],me:[],log:[]};
+ for(let i=1;i<N;i++)st.bots[i]=newBot();
+ sel=null;openRound();closeDrawer();render();
+}
+function openRound(){st.packs=[];for(let i=0;i<N;i++)st.packs.push(makePack());st.pick=0}
+function confirmPick(){
+ if(sel==null||!st||st.done)return;
+ const mine=st.packs[0];
+ const c=mine.splice(mine.findIndex(x=>x.id===sel),1)[0];
+ st.me.push(c);
+ st.log.push({round:st.round+1,pick:st.pick+1,chosen:c.name,pack:[...mine.map(x=>x.name),c.name]});
+ for(let i=1;i<N;i++){
+  const p=st.packs[i];let bi=0,bs=-99;
+  p.forEach((x,k)=>{const s=botScore(st.bots[i],x);if(s>bs){bs=s;bi=k}});
+  st.bots[i].pool.push(p.splice(bi,1)[0]);
+ }
+ const dir=st.round===1?-1:1,np=new Array(N);
+ for(let i=0;i<N;i++)np[(i+dir+N)%N]=st.packs[i];
+ st.packs=np;st.pick++;sel=null;
+ if(st.packs[0].length===0){
+  st.round++;
+  if(st.round>=ROUNDS){st.done=true;localStorage.setItem('trk_last',JSON.stringify({me:st.me.map(c=>c.name),log:st.log}));render();openDrawer();return}
+  openRound();
+ }
+ render();window.scrollTo(0,0);
+}
+function render(){
+ const pk=document.getElementById('pack');pk.innerHTML='';
+ document.getElementById('ok').disabled=true;
+ document.getElementById('cnt').textContent='プール '+st.me.length;
+ renderPool();
+ if(st.done){document.getElementById('msg').textContent='ドラフト終了';return}
+ document.getElementById('msg').textContent='Pack '+(st.round+1)+' / Pick '+(st.pick+1)+' ('+(st.round===1?'→右':'←左')+')';
+ const show=document.getElementById('showr').checked,useImg=document.getElementById('imgs').checked;
+ st.packs[0].forEach(c=>{
+  const d=document.createElement('div');d.className='card'+(useImg&&c.img?'':' txt');
+  d.innerHTML=(useImg&&c.img?'<img src="'+c.img+'" loading="lazy">':'<b>'+c.name+'</b><br>'+c.mc+'<br>'+c.tl+'<br>'+c.ot)+(show?'<span class="r">'+base(c).toFixed(1)+'</span>':'');
+  let t=null,long=false;
+  d.addEventListener('touchstart',()=>{long=false;t=setTimeout(()=>{long=true;if(c.img){document.getElementById('zimg').src=c.img;document.getElementById('zoom').style.display='flex'}},450)},{passive:true});
+  const end=()=>clearTimeout(t);
+  d.addEventListener('touchend',end);d.addEventListener('touchmove',end);
+  d.addEventListener('contextmenu',e=>e.preventDefault());
+  d.addEventListener('click',()=>{if(long){long=false;return}
+   sel=c.id;document.querySelectorAll('.card').forEach(x=>x.classList.remove('sel'));d.classList.add('sel');document.getElementById('ok').disabled=false});
+  pk.appendChild(d);
+ });
+}
+const ck=c=>c.col.length===0?'C':c.col.length>1?'M':c.col[0];
+function renderPool(){
+ const el=document.getElementById('pool');el.innerHTML='';
+ ['W','U','B','R','G','M','C'].forEach(k=>{
+  const l=st.me.filter(c=>ck(c)===k).sort((a,b)=>a.cmc-b.cmc);
+  if(!l.length)return;
+  const h=document.createElement('h3');h.className=k;h.textContent=k+' ('+l.length+')';el.appendChild(h);
+  l.forEach(c=>{const d=document.createElement('div');d.className='pc';d.textContent=c.cmc+'  '+c.name;el.appendChild(d)});
+ });
+ const m={};st.me.forEach(c=>{const k=c.name+' (TRK) '+c.num;m[k]=(m[k]||0)+1});
+ document.getElementById('out').textContent=Object.entries(m).map(([k,v])=>v+' '+k).join('\n');
+}
+function copyDeck(){navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('out').textContent).then(()=>alert('コピーしました'))}
+function openDrawer(){document.getElementById('drawer').classList.add('open')}
+function closeDrawer(){document.getElementById('drawer').classList.remove('open')}
+document.getElementById('showr').onchange=()=>st&&render();
+document.getElementById('imgs').onchange=()=>st&&render();
+load().then(()=>{document.getElementById('msg').textContent=cards.length+'枚 読み込み完了';start()}).catch(e=>{document.getElementById('msg').textContent='取得失敗: '+(e&&e.message||e)});
+</script></body></html>
